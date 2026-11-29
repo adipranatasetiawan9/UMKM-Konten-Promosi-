@@ -15,6 +15,9 @@ let lastOrdersSnap = [];
 let pendingProofOrderId = null;
 let lastModalProductId = null;
 
+// Batas waktu pengajuan retur sejak pesanan berstatus Selesai.
+const RETUR_HARI = 3;
+
 const STAGE_ORDER = ["menunggu_pembayaran", "menunggu_konfirmasi", "diproses", "dikemas", "dikirim", "selesai"];
 const STAGE_LABEL = {
     menunggu_pembayaran: "Pesanan Dibuat",
@@ -142,6 +145,31 @@ function reviewSectionHtml(order, id) {
     }).join("");
 }
 
+// Bagian retur di kartu pesanan: status keputusan, atau tombol dan formulir pengajuan.
+function returHtml(order, id) {
+    if (order.retur) {
+        const peta = {
+            diajukan: ["text-bg-warning", "Menunggu keputusan penjual"],
+            disetujui: ["text-bg-success", "Retur disetujui"],
+            ditolak: ["text-bg-danger", "Retur ditolak"]
+        };
+        const info = peta[order.retur.status] || ["text-bg-secondary", order.retur.status];
+        return '<div class="border-top pt-3 mt-3"><div class="d-flex justify-content-between align-items-center">' +
+            '<strong class="small">Pengajuan retur</strong><span class="badge ' + info[0] + '">' + info[1] + '</span></div>' +
+            '<p class="small text-muted mb-0 mt-1">Alasan: ' + esc(order.retur.alasan) + '</p></div>';
+    }
+    if (order.status !== "selesai") return "";
+    const batas = (order.statusUpdatedAt || order.createdAt || 0) + RETUR_HARI * 24 * 60 * 60 * 1000;
+    if (Date.now() > batas) return "";
+    return '<div class="border-top pt-3 mt-3">' +
+        '<button type="button" class="btn btn-outline-secondary btn-sm" data-retur-buka="' + id + '">↩️ Ajukan Retur</button>' +
+        '<div class="mt-2" id="formRetur-' + id + '" style="display:none;">' +
+        '<textarea class="form-control mb-2" rows="2" maxlength="300" id="alasanRetur-' + id + '" placeholder="Jelaskan alasan retur, misalnya barang rusak atau tidak sesuai pesanan"></textarea>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-retur-kirim="' + id + '">Kirim Pengajuan</button>' +
+        '<div class="small text-muted mt-1">Retur bisa diajukan maksimal ' + RETUR_HARI + ' hari setelah pesanan selesai.</div>' +
+        '</div></div>';
+}
+
 function tampilkanErrorFirestore(error) {
     if (error && error.code === "permission-denied") alert("Gagal: Firestore Rules belum di-publish atau menolak aksi ini.");
     else alert("Terjadi kesalahan: " + (error && error.message ? error.message : error));
@@ -230,7 +258,7 @@ function renderOrders(docsSnap) {
             '<p class="fw-bold text-success mb-2">Total: ' + formatRupiah(orderTotal(order)) + '</p>' +
             shippingHtml(order) +
             '<button type="button" class="btn btn-outline-secondary btn-sm" data-action="chat">💬 Chat Penjual</button>' +
-            stepperHtml(order.status) + paymentHtml + actionsHtml + reviewSectionHtml(order, id) +
+            stepperHtml(order.status) + paymentHtml + actionsHtml + reviewSectionHtml(order, id) + returHtml(order, id) +
             '</div></div>';
     }).join("");
 }
@@ -260,6 +288,29 @@ if (ordersList) {
             const comment = form.querySelector(".review-comment").value.trim();
             submitBtn.disabled = true;
             window.submitReview(form.dataset.orderId, Number(form.dataset.productId), form.dataset.productName, rating, comment);
+            return;
+        }
+
+        const bukaRetur = event.target.closest("[data-retur-buka]");
+        if (bukaRetur) {
+            const formRetur = document.getElementById("formRetur-" + bukaRetur.dataset.returBuka);
+            if (formRetur) formRetur.style.display = formRetur.style.display === "none" ? "block" : "none";
+            return;
+        }
+
+        const kirimRetur = event.target.closest("[data-retur-kirim]");
+        if (kirimRetur) {
+            const idPesanan = kirimRetur.dataset.returKirim;
+            const kolom = document.getElementById("alasanRetur-" + idPesanan);
+            const alasan = kolom ? kolom.value.trim() : "";
+            if (alasan.length < 5) { alert("Tulis alasan retur minimal 5 huruf."); return; }
+            kirimRetur.disabled = true;
+            updateDoc(doc(db, "orders", idPesanan), {
+                retur: { status: "diajukan", alasan: alasan, diajukanPada: Date.now() }
+            }).catch(function (error) {
+                kirimRetur.disabled = false;
+                tampilkanErrorFirestore(error);
+            });
             return;
         }
 

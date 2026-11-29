@@ -5,8 +5,8 @@ import { getFirestore, collection, onSnapshot, doc, getDoc, updateDoc, deleteDoc
 const ADMIN_EMAIL = "adipranatasetiawan9@gmail.com";
 const db = getFirestore(app);
 // Berapa hari pesanan selesai atau batal disimpan sebelum dibersihkan otomatis.
-// Naikkan angkanya kalau ingin laporan mencakup periode lebih panjang.
-const LAMA_SIMPAN_HARI = 1;
+// Dibuat 7 hari supaya pengajuan retur dan laporan masih bisa dipakai.
+const LAMA_SIMPAN_HARI = 7;
 const CLEANUP_MS = LAMA_SIMPAN_HARI * 24 * 60 * 60 * 1000;
 
 const buyerOrdersView = document.getElementById("buyerOrdersView");
@@ -38,7 +38,7 @@ const STATUS_BADGE = {
     selesai: "text-bg-success",
     dibatalkan: "text-bg-danger"
 };
-const FILTER_PESANAN = [["semua", "Semua"], ["menunggu", "Perlu dicek"], ["proses", "Diproses"], ["dikirim", "Dikirim"], ["selesai", "Selesai"], ["batal", "Dibatalkan"]];
+const FILTER_PESANAN = [["semua", "Semua"], ["menunggu", "Perlu dicek"], ["proses", "Diproses"], ["dikirim", "Dikirim"], ["selesai", "Selesai"], ["batal", "Dibatalkan"], ["retur", "Retur"]];
 
 let lastAdminOrdersSnap = [];
 let reviewsByOrderId = {};
@@ -113,6 +113,25 @@ function reviewsHtml(orderId) {
     }).join("");
 }
 
+// Kotak pengajuan retur di kartu pesanan admin, lengkap dengan tombol keputusan.
+function returAdminHtml(order, id) {
+    if (!order.retur) return "";
+    const peta = {
+        diajukan: ["text-bg-warning", "Menunggu keputusan"],
+        disetujui: ["text-bg-success", "Disetujui"],
+        ditolak: ["text-bg-danger", "Ditolak"]
+    };
+    const info = peta[order.retur.status] || ["text-bg-secondary", order.retur.status];
+    return '<div class="border rounded p-2 mt-2 small">' +
+        '<div class="d-flex justify-content-between align-items-center"><strong>Pengajuan retur</strong><span class="badge ' + info[0] + '">' + info[1] + '</span></div>' +
+        '<div class="mt-1">Alasan: ' + esc(order.retur.alasan) + '</div>' +
+        (order.retur.status === "diajukan"
+            ? '<div class="d-flex gap-2 mt-2"><button type="button" class="btn btn-success btn-sm" data-retur-setuju="' + id + '">Setujui Retur</button>' +
+              '<button type="button" class="btn btn-outline-danger btn-sm" data-retur-tolak="' + id + '">Tolak Retur</button></div>'
+            : '') +
+        '</div>';
+}
+
 function nextStageButton(order, id) {
     if (order.status === "dibatalkan") return "";
     const idx = STAGE_ORDER.indexOf(order.status);
@@ -124,6 +143,8 @@ function nextStageButton(order, id) {
 function cleanupOldOrders(docsSnap) {
     docsSnap.forEach(function (docSnap) {
         const order = docSnap.data();
+        // Pesanan dengan retur yang belum diputuskan tidak boleh ikut dibersihkan.
+        if (order.retur && order.retur.status === "diajukan") return;
         const isFinished = order.status === "selesai" || order.status === "dibatalkan";
         const referenceTime = order.statusUpdatedAt || order.createdAt || 0;
         const isOld = referenceTime > 0 && (Date.now() - referenceTime > CLEANUP_MS);
@@ -187,6 +208,7 @@ function cocokFilter(order) {
     if (filterStatus === "dikirim" && s !== "dikirim") return false;
     if (filterStatus === "selesai" && s !== "selesai") return false;
     if (filterStatus === "batal" && s !== "dibatalkan") return false;
+    if (filterStatus === "retur" && !(order.retur && order.retur.status === "diajukan")) return false;
     if (kataCari) {
         const teks = ((order.buyerEmail || "") + " " + (order.recipientName || "") + " " +
             orderItems(order).map(function (i) { return i.name; }).join(" ")).toLowerCase();
@@ -230,6 +252,7 @@ function renderAdminOrders(docsSnap) {
             '<p class="small text-muted mb-2">Pembeli: ' + esc(order.buyerEmail || "-") + ' · ' + esc(order.paymentMethod || "-") + '</p>' +
             shippingHtml(order) +
             reviewsHtml(id) +
+            returAdminHtml(order, id) +
             '<div class="d-flex flex-wrap gap-2 mt-3">' +
             '<button type="button" class="btn btn-outline-secondary btn-sm admin-order-chat" data-buyer-id="' + esc(order.userId) + '" data-buyer-email="' + esc(order.buyerEmail || "") + '">💬 Chat Pembeli</button>' +
             (order.hasProof ? '<button type="button" class="btn btn-outline-secondary btn-sm admin-order-proof" data-id="' + id + '">📎 Lihat Bukti Bayar</button>' : '') +
@@ -285,6 +308,17 @@ if (adminOrdersView) {
 
 if (adminOrdersList) {
     adminOrdersList.addEventListener("click", function (event) {
+        const setujuRetur = event.target.closest("[data-retur-setuju]");
+        const tolakRetur = event.target.closest("[data-retur-tolak]");
+        if (setujuRetur || tolakRetur) {
+            const idPesanan = setujuRetur ? setujuRetur.dataset.returSetuju : tolakRetur.dataset.returTolak;
+            updateDoc(doc(db, "orders", idPesanan), {
+                "retur.status": setujuRetur ? "disetujui" : "ditolak",
+                "retur.diputusPada": Date.now()
+            }).catch(function (error) { alert("Gagal memperbarui retur: " + error.message); });
+            return;
+        }
+
         const advanceBtn = event.target.closest(".admin-order-advance");
         const cancelBtn = event.target.closest(".admin-order-cancel");
         const chatBtn = event.target.closest(".admin-order-chat");
